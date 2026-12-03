@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 )
@@ -15,8 +16,8 @@ func TestEstimatedPhasePowerUsesFreshTotalPF(t *testing.T) {
 	m := defaultMQTTConfig()
 	c.Set(1, 32080, []uint16{0, 1234})
 	c.Set(1, 32106, []uint16{0, 12345})
-	c.Set(1, 32069, []uint16{2300})
-	c.Set(1, 32072, []uint16{0, 10000})
+	c.Set(1, 32069, []uint16{2300, 2300, 2300})
+	c.Set(1, 32072, []uint16{0, 10000, 0, 10000, 0, 10000})
 	c.Set(1, 32085, []uint16{5000})
 	c.Set(1, 32084, []uint16{900})
 	read := func() map[string]any {
@@ -33,6 +34,15 @@ func TestEstimatedPhasePowerUsesFreshTotalPF(t *testing.T) {
 			t.Fatal("estimate changed measured aggregate values")
 		}
 		phase := payload["pv"]["L1"].(map[string]any)
+		if watts, exists := phase["power"]; exists {
+			sum := watts.(float64)
+			for _, name := range []string{"L2", "L3"} {
+				sum += payload["pv"][name].(map[string]any)["power"].(float64)
+			}
+			if math.Abs(sum-1234) > 0.00001 {
+				t.Fatalf("phase power sum = %v, want 1234 W", sum)
+			}
+		}
 		if _, ok := phase["power_factor"]; ok {
 			t.Fatal("total PF mislabelled as phase PF")
 		}
@@ -52,8 +62,8 @@ func TestEstimatedPhasePowerUsesFreshTotalPF(t *testing.T) {
 		valid   bool
 		watts   float64
 	}{
-		{"pf-0.9", 900, 0, true, 2070}, {"pf-1", 1000, 0, true, 2300},
-		{"pf-zero", 0, 0, true, 0}, {"negative-pf", 0xfe0c, 0, true, -1150},
+		{"pf-0.9", 900, 0, true, 411.33}, {"pf-1", 1000, 0, true, 411.33},
+		{"pf-zero", 0, 0, true, 411.33}, {"negative-pf", 0xfe0c, 0, true, 411.33},
 		{"invalid-sentinel", 0x8000, 0, false, 0}, {"out-of-range", 1001, 0, false, 0},
 		{"stale-pf", 900, -31, false, 0}, {"future-pf", 900, 5, false, 0},
 	} {
@@ -79,7 +89,7 @@ func TestEstimatedPhasePowerUsesFreshTotalPF(t *testing.T) {
 	if _, ok := read()["power"]; ok {
 		t.Fatal("stale voltage used in estimate")
 	}
-	c.Set(1, 32069, []uint16{2300})
+	c.Set(1, 32069, []uint16{2300, 2300, 2300})
 	c.BatchSet([]PendingWrite{{UnitID: 1, Address: 32072, Values: []uint16{0, 10000}, UpdatedAt: time.Now().Add(-31 * time.Second)}})
 	if _, ok := read()["power"]; ok {
 		t.Fatal("stale current used in estimate")

@@ -107,21 +107,35 @@ func (ic *InverterClient) enforcePause() {
 // ReadRegisters reads holding registers for one unit through the shared,
 // paced upstream connection.
 func (ic *InverterClient) ReadRegisters(unitID byte, address, count uint16) ([]byte, error) {
+	result, _, err := ic.readRegistersTimed(unitID, address, count)
+	return result, err
+}
+
+// readRegistersTimed measures the stages of the existing serialized exchange.
+func (ic *InverterClient) readRegistersTimed(unitID byte, address, count uint16) ([]byte, pollTiming, error) {
+	queued := time.Now()
 	ic.mu.Lock()
 	defer ic.mu.Unlock()
 
 	ic.handler.SlaveId = unitID
 	ic.enforcePause()
-	if err := ic.connectLocked(); err != nil {
-		ic.finishLocked(err)
-		return nil, err
-	}
 	started := time.Now()
+	timing := pollTiming{wait: started.Sub(queued), connecting: !ic.connected}
+	err := ic.connectLocked()
+	if timing.connecting {
+		timing.connect = time.Since(started)
+	}
+	if err != nil {
+		ic.finishLocked(err)
+		return nil, timing, err
+	}
+	started = time.Now()
 	result, err := ic.client.ReadHoldingRegisters(address, count)
+	timing.response = time.Since(started)
 	slog.Debug("inverter read completed", "unit", unitID, "address", address, "count", count,
-		"latency_ms", float64(time.Since(started).Microseconds())/1000, "success", err == nil)
+		"latency_ms", float64(timing.response.Microseconds())/1000, "success", err == nil)
 	ic.finishLocked(err)
-	return result, err
+	return result, timing, err
 }
 
 // WriteSingleRegister writes one holding register when write mode is enabled.

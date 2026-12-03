@@ -211,12 +211,13 @@ func (r *Reader) Run(ctx context.Context) {
 		unit  byte
 		due   time.Time
 	}
-	// A zero due time makes every group eligible on startup. The job list
-	// and its schedule belong to this loop for its entire run.
+	// All groups are eligible at startup. The job list and its schedule
+	// belong to this loop for its entire run.
 	var jobs []job
+	firstDue := time.Now()
 	for _, g := range r.cfg.RegisterGroups {
 		for _, u := range r.cfg.Inverter.UnitIDs {
-			jobs = append(jobs, job{group: g, unit: u})
+			jobs = append(jobs, job{group: g, unit: u, due: firstDue})
 		}
 	}
 	lastClean := time.Now()
@@ -249,8 +250,11 @@ func (r *Reader) Run(ctx context.Context) {
 		}
 		j := &jobs[chosen]
 		started := time.Now()
-		data, err := r.client.ReadRegisters(j.unit, j.group.Address, j.group.Count)
-		if err == nil && len(data) == int(j.group.Count)*2 {
+		data, timing, err := r.client.readRegistersTimed(j.unit, j.group.Address, j.group.Count)
+		timing.wait += max(0, started.Sub(j.due))
+		valid := err == nil && len(data) == int(j.group.Count)*2
+		r.cadence.recordAttempt(j.unit, j.group.Name, timing, valid, IsTimeout(err))
+		if valid {
 			// Preserve the acquisition time and count it toward cadence only
 			// after the entire range has been stored successfully.
 			acquiredAt := time.Now()

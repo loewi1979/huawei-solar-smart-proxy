@@ -37,29 +37,16 @@ import/export and must not be relabelled as inverter PV phase power.
 
 ### Explicit opt-in phase-power estimates
 
-`mqtt.estimate_phase_power` defaults to false. When explicitly enabled, each
-phase receives `power` = phase voltage × phase current × measured **total**
-power factor, rounded to 0.01 W, and `power_is_estimate: true`. Total PF is signed
-I16 register 32084 /1000 and must be fresh, non-sentinel and within [-1, 1].
-Voltage and current must also be fresh and valid. No fallback PF of 1 is used.
-If an input is unavailable, omit that estimate and its flag; measured zero is
-valid. Phase PF and energy remain absent, and aggregate power/energy remain
-the inverter's measurements.
+`mqtt.estimate_phase_power` defaults to false. When enabled, the publisher
+allocates measured total AC active power using each phase's voltage ×
+absolute current as its weight. A common power factor cancels in the ratio.
+The measured total PF (signed register 32084 / 1000) must be fresh and valid,
+as must all three phase voltages and currents. The publisher rounds phase
+shares to 0.01 W while preserving their sum and marks them
+`power_is_estimate: true`. These shares approximate the distribution of AC
+power. The stock Victron UI does not display the estimate marker.
 
-This assumes the same power factor on all phases. It is an approximation, not
-a measured per-phase active power. Different actual phase PFs, asynchronous
-measurements and rounding can make the sum differ from measured total power;
-no artificial normalization is applied. MQTT carries the estimate marker, but
-the stock Victron UI does not display that marker.
-
-Illustrative phase object when enabled:
-
-```json
-{"voltage":230.0,"current":10.0,"frequency":50.0,"power":2070.0,"power_is_estimate":true}
-```
-
-Here the measured total PF is 0.9. Supplying `Lx.power` makes the reviewed stock
-receiver parse that phase's V/A/Hz. It can still retain optional fields omitted
+Supplying `Lx.power` makes the reviewed stock receiver parse that phase's V/A/Hz. It can still retain optional fields omitted
 by later messages, so the companion patch remains useful for failure handling.
 
 The generic upstream register map is retained; M1 firmware support must still

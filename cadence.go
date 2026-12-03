@@ -22,11 +22,12 @@ type cadenceKey struct {
 // Only background polls contribute. Unchanged values count, and the next
 // sample includes any time spent on failed polls or reconnecting.
 type cadenceWindow struct {
-	last      time.Time
-	intervals [cadenceWindowSize]time.Duration
-	count     int
-	next      int
-	lastGap   time.Duration
+	last        time.Time
+	intervals   [cadenceWindowSize]time.Duration
+	count       int
+	next        int
+	lastGap     time.Duration
+	diagnostics pollDiagnostics
 }
 
 // pollingCadence holds the reader's in-memory history. Its mutex guards the
@@ -44,13 +45,9 @@ func (p *pollingCadence) record(unit byte, group string, acquired time.Time) {
 	if acquired.IsZero() {
 		return
 	}
-	if p.windows == nil {
-		p.windows = make(map[cadenceKey]*cadenceWindow)
-	}
-	key := cadenceKey{unit, group}
-	w := p.windows[key]
-	if w == nil {
-		p.windows[key] = &cadenceWindow{last: acquired}
+	w := p.windowLocked(unit, group)
+	if w.last.IsZero() {
+		w.last = acquired
 		return
 	}
 	gap := acquired.Sub(w.last)
@@ -79,6 +76,7 @@ type PollingCadenceStat struct {
 	LastSuccess       time.Time
 	Stale             bool
 	RecommendedHASecs int
+	Diagnostics       pollDiagnosticsSnapshot
 }
 
 // CadenceStats returns one snapshot per unit and group in configuration order.
@@ -93,7 +91,8 @@ func (r *Reader) CadenceStats(now time.Time) []PollingCadenceStat {
 			if w := r.cadence.windows[cadenceKey{unit, group.Name}]; w != nil {
 				stat.Samples, stat.LastSuccess, stat.LastGap = w.count, w.last, w.lastGap
 				age := now.Sub(w.last)
-				stat.Stale = age < 0 || age > r.cfg.MaxAge(group.Address, group.Count)
+				stat.Stale = w.last.IsZero() || age < 0 || age > r.cfg.MaxAge(group.Address, group.Count)
+				stat.Diagnostics = w.diagnostics.snapshot()
 				if w.count > 0 {
 					// Sort a copy to preserve the ring's overwrite order.
 					intervals := append([]time.Duration(nil), w.intervals[:w.count]...)

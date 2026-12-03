@@ -256,9 +256,10 @@ func (w *WebServer) handleIndex(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	tmpl, err := template.New("index").Funcs(template.FuncMap{
-		"seconds": func(d time.Duration) string { return fmt.Sprintf("%.2f s", d.Seconds()) },
-		"hexAddr": func(a uint16) string { return fmt.Sprintf("0x%04X", a) },
-		"hexVal":  func(v uint16) string { return fmt.Sprintf("0x%04X", v) },
+		"seconds":      func(d time.Duration) string { return fmt.Sprintf("%.2f s", d.Seconds()) },
+		"milliseconds": func(d time.Duration) string { return fmt.Sprintf("%.1f ms", float64(d)/float64(time.Millisecond)) },
+		"hexAddr":      func(a uint16) string { return fmt.Sprintf("0x%04X", a) },
+		"hexVal":       func(v uint16) string { return fmt.Sprintf("0x%04X", v) },
 		"relTime": func(t time.Time) string {
 			d := now.Sub(t)
 			switch {
@@ -382,6 +383,28 @@ const indexTemplate = `<!DOCTYPE html>
   </table>
   </div>
   <p class="muted" style="margin-top: .75rem;">HA suggestion: floor(median ÷ 2), minimum 1 second. Available for fresh fast groups after 5 intervals; the window fills up to 100. Refresh inverter and meter devices separately. This only reads the proxy cache, does not speed up the dongle and does not change HA settings automatically.</p>
+</div>
+<div class="group">
+  <div class="group-header"><h3>Polling diagnostics</h3></div>
+  <div style="overflow-x: auto;">
+  <table>
+    <thead><tr><th>Unit / Group</th><th>Wait median</th><th>Last reconnect</th><th>Device response median</th><th>Timeouts / attempts</th></tr></thead>
+    <tbody>
+    {{range .Cadence}}
+      <tr>
+        <td>{{.UnitID}} / {{.Group}}</td>
+        {{with .Diagnostics}}
+        <td>{{if .Attempts}}{{milliseconds .MedianWait}}{{else}}—{{end}}</td>
+        <td>{{if .Connections}}{{milliseconds .LastConnect}}{{else}}—{{end}}</td>
+        <td>{{if .Responses}}{{milliseconds .MedianResponse}}{{else}}—{{end}}</td>
+        <td>{{.Timeouts}} / {{.Attempts}}</td>
+        {{end}}
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  <p class="muted" style="margin-top: .75rem;">Wait covers time past the scheduled due time and client pacing. Last reconnect includes the initial connection and the configured pause after connecting. The response median uses valid Modbus replies. Medians use up to 100 observations. Counters reset when the proxy restarts.</p>
 </div>
 {{end}}
 

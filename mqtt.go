@@ -191,8 +191,13 @@ func victronPayload(c *RegisterCache, m MQTTConfig, now time.Time) ([]byte, erro
 		totalPF, totalPFOK = optional(32084, 1, true, 1000)
 		totalPFOK = totalPFOK && math.Abs(totalPF) <= 1
 	}
+	var phases [3]map[string]any
+	var weights [3]float64
+	var weightTotal float64
+	complete := m.EstimatePhasePower && totalPFOK
 	for i := uint16(0); i < 3; i++ {
 		phase := map[string]any{}
+		phases[i] = phase
 		// Phase voltage uses one word per phase in tenths of a volt. Signed
 		// phase current uses two words per phase in milliamps.
 		voltage, voltageOK := optional(32069+i, 1, false, 10)
@@ -206,13 +211,28 @@ func victronPayload(c *RegisterCache, m MQTTConfig, now time.Time) ([]byte, erro
 		if frequencyOK {
 			phase["frequency"] = frequency
 		}
-		if m.EstimatePhasePower && voltageOK && currentOK && totalPFOK {
-			// Estimate watts as V × A × total PF and label the result for consumers.
-			phase["power"] = math.Round(voltage*current*totalPF*100) / 100
-			phase["power_is_estimate"] = true
-		}
+		complete = complete && voltageOK && voltage > 0 && currentOK
+		weights[i] = voltage * math.Abs(current)
+		weightTotal += weights[i]
 		if len(phase) > 0 {
 			pv[fmt.Sprintf("L%d", i+1)] = phase
+		}
+	}
+	if complete && (weightTotal > 0 || int32(p) == 0) {
+		// A common power factor cancels when normalizing phase weights. Use
+		// measured active power for magnitude and sign, including at low load.
+		// Round cumulative shares so the three values add up to the total.
+		totalCents := float64(int32(p)) * 100
+		var cumulative, assigned float64
+		for i, phase := range phases {
+			cumulative += weights[i]
+			next := totalCents
+			if i < len(phases)-1 && weightTotal > 0 {
+				next = math.Round(totalCents * cumulative / weightTotal)
+			}
+			phase["power"] = (next - assigned) / 100
+			phase["power_is_estimate"] = true
+			assigned = next
 		}
 	}
 	return json.Marshal(map[string]any{"pv": pv})

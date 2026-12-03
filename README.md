@@ -31,9 +31,7 @@ The upstream Git history, license and attribution are preserved.
 - **MQTT publisher specifically for
   [venus-os_dbus-mqtt-pv](https://github.com/mr-manuel/venus-os_dbus-mqtt-pv):**
   measured total active power/lifetime yield, phase voltages/currents and grid
-  frequency on `huawei_wechselrichter`. Optional phase-power estimates use the
-  measured total power factor and are explicitly labelled; no individual phase
-  power factors or phase energy counters are invented.
+  frequency on `huawei_wechselrichter`. Optional estimates distribute measured AC power across the three phases and are explicitly labelled. Individual phase PF and phase energy are omitted.
 - Embedded MQTT broker with subscriber authentication and read-only topic
   access, or external broker publishing. TLS is supported in both modes.
 - Web dashboard and YAML editor with configurable authentication, validation,
@@ -140,7 +138,7 @@ The ready-to-run image is published on
 [GitHub Packages](https://github.com/loewi1979/huawei-solar-smart-proxy/pkgs/container/huawei-solar-smart-proxy):
 
 ```text
-ghcr.io/loewi1979/huawei-solar-smart-proxy:1.0.1
+ghcr.io/loewi1979/huawei-solar-smart-proxy:1.1.0
 ```
 
 It supports **linux/amd64 and linux/arm64**; Docker selects the matching platform.
@@ -159,7 +157,7 @@ On an existing installation, keep your current YAML instead of downloading
 the example over it. The supplied Compose service uses:
 
 ```yaml
-image: ghcr.io/loewi1979/huawei-solar-smart-proxy:1.0.1
+image: ghcr.io/loewi1979/huawei-solar-smart-proxy:1.1.0
 ```
 
 Edit `runtime/config/config.yaml` using the same settings as above. Inside
@@ -295,10 +293,11 @@ Values are illustrative. MQTT uses physical units: **W, kWh, V, A and Hz**.
 power is not substituted for PV power. Huawei supplies one measured grid
 frequency, shared across phases.
 
-With `mqtt.estimate_phase_power: true`, each phase estimate is
-`voltage × current × measured total PF`, labelled `power_is_estimate: true`.
-This assumes the same PF on all phases; estimates need not sum to measured
-total power. The option defaults to false. Missing/stale optional fields are
+With `mqtt.estimate_phase_power: true`, measured total AC active power is
+allocated across phases in proportion to voltage × absolute current. A common
+power factor cancels when normalizing these shares. Each share is labelled
+`power_is_estimate: true`. Estimates require valid inputs for all three phases
+and a fresh, valid total PF. The option defaults to false. Missing or stale optional fields are
 omitted rather than filled with zero. Individual phase PF, phase energy and
 ambiguous aggregate voltage/current are not fabricated.
 
@@ -356,7 +355,7 @@ mqtt:
   unit_id: 1
   interval_s: 2
   max_age_s: 30
-  estimate_phase_power: false # Opt in to labelled V × I × total PF estimates
+  estimate_phase_power: false # Opt in to labelled phase shares of measured AC power
 register_groups:
   - {name: fast_snapshot, address: 32000, count: 108, poll: fast, priority: 10}
   - {name: meter, address: 37100, count: 39, poll: fast}
@@ -511,49 +510,100 @@ output directory; it is not required for normal operation.
 
 ## Measured Performance and Dongle Versions
 
-Baseline on **2026-11-18**: SUN2000-10KTL-M1, SDongleA-05, one Huawei Smartmeter,
-no Huawei battery. The existing dongle is reported as **02312QMV-005** (label
-confirmation pending), firmware **V200R022C10SPC320**. Measurements used the
-documented 2s profile, a 1s request pause and a 15s response timeout.
+Tests used a SUN2000-10KTL-M1, an SDongleA-05 and one Huawei Smartmeter,
+with no Huawei battery.
 
-| Measurement | Previous HA integration, direct SDongle connection | Existing dongle, HA connected | Replacement 02312QMV-004 |
-| --- | ---: | ---: | --- |
-| Typical polling interval | Approx. 13s, operator recollection | 4.49s, inverter acquisition median | — |
-| Configured fast polling interval | Not recorded | 2s (`polling.fast_interval_s`) | — |
-| Observation duration | — | 661s | Not yet measured |
-| Successful cached Modbus reads / failures | N/A | 1,320 / 0 | — |
-| MQTT messages / reconnects | — | 331 / 0 | — |
-| MQTT send interval, median | — | 2.00s | — |
-| Inverter acquisition, median / p95 / max | — | 4.49 / 8.00 / 23.05s | — |
-| Meter acquisition, median / p95 / max | — | 4.48 / 8.02 / 19.03s | — |
-| Highest observed fast cache age | N/A | 23s | — |
+### Dongle and firmware comparison
 
-The approximately 13s historical reference is the operator's recollection of
-HA-visible sensor updates, not a preserved acquisition benchmark or a verified
-polling configuration. The proxy's typical interval is its inverter acquisition
-median, distinct from its configured 2s minimum wait. Separate historical
-inverter/meter timing distributions and matching
-MQTT statistics were not recorded for that setup. The proxy columns measure
-cache acquisition and MQTT publication; they do not measure HA's own sensor
-update interval. Unavailable historical values are left blank rather than
-inferred. The existing-dongle HA-connected column uses the proxy; the replacement
-column is reserved for the same workload after the dongle swap.
+Four 15-minute runs on **2026-11-20** used the same 2s fast polling
+setting and a 1.5s pause after TCP connection. The baud rate stayed
+unchanged for the first three runs. The fourth used **19,200 baud**
+on the dongle-to-inverter RS485 link.
 
-In the HA-connected observation, all seven slow groups refreshed at least
-twice, with complete intervals of approximately 302–316s. Cache-age sampling
-was every 0.5s, so acquisition timings are approximate. Successful cached reads
-do not mean error-free upstream polling: service logs confirmed intermittent
-SDongle timeouts, including one during that observation. FusionSolar updates
-and a complete production graph were confirmed by the operator.
+| Measurement | 02312QMV-005 · SPC320 | 02312QMV-004 · SPC110 | 02312QMV-004 · SPC322 | 02312QMV-004 · SPC322 at 19,200 baud |
+| --- | ---: | ---: | ---: | ---: |
+| Configured fast polling interval | 2s | 2s | 2s | 2s |
+| Inverter successful poll interval, median | 3.86s | 3.74s | 4.12s | **2.44s** |
+| Smartmeter successful poll interval, median | 4.02s | 3.66s | 4.12s | **2.44s** |
+| Inverter Modbus response, median | 1,053.1ms | 831.0ms | 2,056.7ms | **419.3ms** |
+| Smartmeter Modbus response, median | 934.3ms | 726.6ms | 4.0ms | 4.3ms |
+| Inverter wait before request, median | 975.4ms | 840.1ms | 4.4ms | 4.8ms |
+| Smartmeter wait before request, median | 1,109.7ms | 1,028.5ms | 2,118.7ms | 437.0ms |
+| Inverter poll gap, longest in final window | 7.89s | 9.56s | 8.25s | 4.57s |
+| Smartmeter poll gap, longest in final window | 8.73s | 9.78s | 8.26s | 4.22s |
+| Inverter timeouts / attempts | 0 / 207 | 0 / 215 | 0 / 204 | 0 / 351 |
+| Smartmeter timeouts / attempts | 1 / 207 | 1 / 213 | 0 / 204 | 0 / 350 |
 
-The replacement **02312QMV-004** has been purchased; firmware and comparative
-measurements will be added after installation. The
-[evcc experience report](https://github.com/evcc-io/evcc/discussions/22534)
-describes SDongleA-05 hardware differences and better Modbus performance with
-this variant. Check exact part numbers and firmware when comparing devices;
-those community results are separate from the measurements above.
-See [measurement details](docs/POLLING_PROFILE.md) and
-[polling tuning](docs/FAST_POLLING.md).
+Firmware versions share the prefix `V200R022C10`. Each run had 31 successful
+dashboard reads at 30-second intervals. Timing statistics use the dashboard's
+rolling windows at the end of each run. Timeout and attempt counts cover the
+full 15 minutes. A successful poll records a new proxy acquisition, even when
+the returned value repeats. The Smartmeter's roughly 4ms Modbus response under
+SPC322 gives no measurement of the dongle's internal sensor refresh rate.
+
+At the original baud rate, the 004 with SPC110 had roughly 21–22% shorter
+median Modbus response times than the 005 with SPC320. Its median successful
+poll intervals were 3% shorter for the inverter and 9% shorter for the
+Smartmeter. SPC322 at the original baud rate increased both median intervals
+to 4.12s on the 004. On that same dongle and firmware, 19,200 baud shortened
+both intervals by 41%, to 2.44s. Compared with the original 005 setup,
+that is 37% shorter for the inverter and 39% shorter for the Smartmeter.
+The cross-hardware comparison includes a firmware difference.
+
+### 24-hour stability at 19,200 baud
+
+The 02312QMV-004 with V200R022C10SPC322 ran from **2026-11-20 12:32:41**
+to **2026-11-21 12:32:41 CET**. All 17,281 five-second dashboard samples
+were collected, with no observed counter resets. Six upstream TCP session
+changes were observed after the initial session. The count is a lower bound
+because short-lived sessions may fall between samples.
+
+| Register group | Timeouts / attempts | Timeout rate | Longest observed successful poll gap |
+| --- | ---: | ---: | ---: |
+| fast_snapshot | 4 / 34997 | 0.0114% | 22.25s |
+| meter | 0 / 34989 | 0.0000% | 18.51s |
+| device_info | 0 / 287 | 0.0000% | 303.44s |
+| pv_capabilities | 0 / 288 | 0.0000% | 305.01s |
+| rated_power | 0 / 288 | 0.0000% | 304.25s |
+| energy_statistics | 0 / 288 | 0.0000% | 313.25s |
+| inverter_config | 0 / 287 | 0.0000% | 304.28s |
+| grid_mppt_config | 0 / 287 | 0.0000% | 305.15s |
+| power_control | 0 / 287 | 0.0000% | 603.46s |
+
+The final rolling median interval was 2.46s for both fast groups. The
+longest gap maxima come from successive dashboard windows and exceeded
+the maxima already present at the start. The timeout rate counts only
+upstream errors classified as timeouts. Other failures or delays can
+still create longer gaps between successful polls.
+
+### Earlier Home Assistant reference
+
+The HA-connected proxy run on **2026-11-18** used the 02312QMV-005 with
+V200R022C10SPC320, a 2s fast polling setting, a 1s request pause and a 15s
+response timeout.
+
+| Measurement | HA integration, direct SDongle connection | Original 005 through proxy, HA connected |
+| --- | ---: | ---: |
+| Typical update interval | Approx. 13s, operator recollection | 4.49s, inverter acquisition median |
+| Configured fast polling interval | — | 2s |
+| Observation duration | — | 661s |
+| Successful cached Modbus reads / failures | — | 1,320 / 0 |
+| MQTT messages / reconnects | — | 331 / 0 |
+| MQTT send interval, median | — | 2.00s |
+| Inverter acquisition, median / p95 / max | — | 4.49 / 8.00 / 23.05s |
+| Smartmeter acquisition, median / p95 / max | — | 4.48 / 8.02 / 19.03s |
+| Highest observed fast cache age | — | 23s |
+
+The 13s estimate refers to HA-visible sensor updates. Proxy acquisition
+timings were estimated from cache ages sampled every 0.5s. All seven slow
+groups refreshed at least twice, with complete intervals of about 302–316s.
+The service log recorded an upstream timeout during this run. The operator
+confirmed FusionSolar updates and a complete production graph.
+
+See the [evcc experience report](https://github.com/evcc-io/evcc/discussions/22534)
+for community observations on SDongleA-05 hardware variants, and
+[measurement details](docs/POLLING_PROFILE.md) and
+[polling tuning](docs/FAST_POLLING.md) for the proxy setup.
 
 ## Further Documentation
 
